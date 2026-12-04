@@ -91,6 +91,7 @@
     let correctionTimeout = null;
     let lastReportedPosition = 0;
     let lastReportedState = 'paused';
+    let lastSentState = 'paused';  // Track what we last sent to server
     let videoDuration = 0;
     let hasUserInteracted = false;
     
@@ -139,6 +140,9 @@
       const wasPlaying = lastReportedState === 'playing';
       const now = Date.now();
       
+      // Save old base position to detect seek/restart
+      const oldBasePositionMs = basePositionMs;
+      
       // Update base values from authoritative state
       basePositionMs = state.basePositionMs;
       baseServerTimeMs = state.baseServerTimeMs;
@@ -153,14 +157,24 @@
           diVideo.textContent = videoInfo.title;
           video.load();
           
-          // If server says playing, wait for video to be ready then play
-          if (state.status === 'playing') {
-            const playWhenReady = () => {
-              video.removeEventListener('canplay', playWhenReady);
-              playVideo();
-            };
-            video.addEventListener('canplay', playWhenReady, { once: true });
-          }
+          // Always seek to authoritative position when loading new video
+          pendingSeek = state.basePositionMs;
+        } else {
+          // Fallback: try to construct URL from videoId
+          const fallbackSrc = `https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/${state.videoId.charAt(0).toUpperCase() + state.videoId.slice(1).replace(/-/g, '')}.mp4`;
+          video.src = fallbackSrc;
+          diVideo.textContent = state.videoId;
+          video.load();
+          pendingSeek = state.basePositionMs;
+        }
+        
+        // If server says playing, wait for video to be ready then play
+        if (state.status === 'playing') {
+          const playWhenReady = () => {
+            video.removeEventListener('canplay', playWhenReady);
+            playVideo();
+          };
+          video.addEventListener('canplay', playWhenReady, { once: true });
         }
       } else {
         // Handle play/pause for same video
@@ -169,6 +183,12 @@
         } else if (state.status === 'paused' && wasPlaying) {
           pauseVideo();
         }
+        
+        // If base position changed (seek/restart), seek to it
+        if (state.basePositionMs !== oldBasePositionMs) {
+          pendingSeek = state.basePositionMs;
+          seekVideo(state.basePositionMs);
+        }
       }
       
       // Update debug
@@ -176,13 +196,20 @@
       diState.className = `debug-value ${state.status}`;
       diVersion.textContent = state.version;
       
+      // Start status reporting if playing (don't wait for video play event)
+      if (state.status === 'playing') {
+        startStatusReporting();
+      }
+      
       serverTimeAtLastState = state.serverTimeMs || now;
+      updateDebug();  // Immediate update on state change
     }
     
     async function playVideo() {
       try {
         await video.play();
         lastReportedState = 'playing';
+        startStatusReporting();
       } catch (e) {
         // Autoplay blocked - show notice
         if (e.name === 'NotAllowedError') {
@@ -233,18 +260,16 @@
       const positionMs = video.currentTime * 1000;
       const state = lastReportedState;
       
-      // Only send if changed significantly or periodically
-      if (Math.abs(positionMs - lastReportedPosition) > 100 || state !== lastReportedState) {
-        socket.emit('status', {
-          positionMs,
-          state,
-          durationMs: videoDuration,
-          version: parseInt(diVersion.textContent) || 0,
-          timestamp: Date.now(),
-        });
-        lastReportedPosition = positionMs;
-        lastReportedState = state;
-      }
+      // Always send periodic status (every 500ms via interval)
+      socket.emit('status', {
+        positionMs,
+        state,
+        durationMs: videoDuration,
+        version: parseInt(diVersion.textContent) || 0,
+        timestamp: Date.now(),
+      });
+      lastReportedPosition = positionMs;
+      lastSentState = state;
     }
     
     function startStatusReporting() {
@@ -284,6 +309,9 @@
       updateDebug();
     });
     
+    // Also update debug periodically (for paused state)
+    setInterval(updateDebug, 500);
+    
     video.addEventListener('ended', () => {
       lastReportedState = 'paused';
       video.currentTime = 0;
@@ -294,6 +322,7 @@
       diConnection.textContent = 'Connected';
       diConnection.className = 'debug-value connected';
       socket.emit('join', { role: 'display', displayId });
+      startStatusReporting();  // Always report status, even when paused
     });
     
     socket.on('disconnect', () => {

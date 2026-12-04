@@ -34,7 +34,7 @@ const clients = new Map(); // socketId -> { id, displayId, socket, lastReport, c
 
 // Settings
 const STATUS_INTERVAL_MS = 500;
-const HEARTBEAT_TIMEOUT_MS = 5000;
+const HEARTBEAT_TIMEOUT_MS = 30000;  // 30s instead of 5s
 const DRIFT_SMALL_THRESHOLD_MS = 150;
 const DRIFT_LARGE_THRESHOLD_MS = 1000;
 const CORRECTION_COOLDOWN_MS = 2000;
@@ -52,7 +52,8 @@ function broadcastStateToControllers() {
   const clientList = Array.from(clients.values()).map(c => ({
     displayId: c.displayId,
     socketId: c.socket.id,
-    connected: true,
+    connected: c.socket.connected,
+    joinedAt: c.joinedAt,
     lastReport: c.lastReport,
     clockOffsetMs: c.clockOffsetMs,
   }));
@@ -71,6 +72,7 @@ function sendStateToDisplay(socket) {
     ...sessionState,
     expectedPositionMs,
     serverTimeMs: Date.now(),
+    videos: VIDEOS,
   });
 }
 
@@ -92,6 +94,7 @@ function updateSessionState(updates) {
     ...sessionState,
     expectedPositionMs: getExpectedPosition(),
     serverTimeMs: now,
+    videos: VIDEOS,
   });
 }
 
@@ -106,8 +109,9 @@ function handlePing(socket, clientSendTime) {
 setInterval(() => {
   const now = Date.now();
   for (const [socketId, client] of clients.entries()) {
-    if (now - (client.lastReport?.timestamp ?? client.socket.handshake.time) > HEARTBEAT_TIMEOUT_MS) {
-      client.socket.emit('disconnect', { reason: 'heartbeat timeout' });
+    const lastActivity = client.lastReport?.timestamp ?? client.lastPing ?? client.joinedAt ?? client.socket.handshake.time;
+    if (now - lastActivity > HEARTBEAT_TIMEOUT_MS) {
+      console.log(`Disconnecting stale client: ${client.displayId} (inactive ${now - lastActivity}ms)`);
       client.socket.disconnect(true);
     }
   }
@@ -133,6 +137,7 @@ io.on('connection', (socket) => {
         clockOffsetMs: 0,
         lastPing: 0,
         correctionCooldownUntil: 0,
+        joinedAt: Date.now(),
       });
       
       // Send initial state
@@ -235,8 +240,7 @@ io.on('connection', (socket) => {
     const client = clients.get(socket.id);
     if (!client) return;
     
-    // NTP offset calculation: offset = ((serverReceive - clientSend) + (serverSend - clientReceive)) / 2
-    // But we only have clientSendTime from the original ping, and clientReceiveTime now
+    // NTP offset calculation
     const roundTrip = clientReceiveTime - clientSendTime;
     const serverProcessing = serverSendTime - serverReceiveTime;
     const networkDelay = (roundTrip - serverProcessing) / 2;
@@ -244,6 +248,7 @@ io.on('connection', (socket) => {
     
     // Smooth the offset with exponential moving average
     client.clockOffsetMs = client.clockOffsetMs * 0.8 + offset * 0.2;
+    client.lastPing = Date.now();  // Track activity
   });
   
   socket.on('disconnect', (reason) => {
@@ -254,7 +259,7 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-httpServer.listen(PORT, () => {
+httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`Server running on http://localhost:${PORT}`);
   console.log(`Controller: http://localhost:${PORT}/controller.html`);
   console.log(`Display: http://localhost:${PORT}/display.html`);

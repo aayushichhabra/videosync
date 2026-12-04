@@ -175,11 +175,15 @@
         return;
       }
       noClients.style.display = 'none';
+      const now = Date.now();
       clientsTableBody.innerHTML = clients.map(c => {
         const lastReport = c.lastReport;
         const drift = lastReport?.driftMs ?? 0;
         const driftClass = getDriftClass(drift);
-        const connected = lastReport && (Date.now() - lastReport.timestamp < 5000);
+        // Connected if socket connected AND last report < 5s ago (or no report yet but just joined)
+        const reportAge = lastReport ? now - lastReport.timestamp : null;
+        const stale = reportAge !== null && reportAge > 5000;
+        const connected = c.connected && !stale;
         return `
           <tr>
             <td>${c.displayId}</td>
@@ -189,7 +193,7 @@
             <td>${lastReport ? formatTime(lastReport.expectedPositionMs) : '-'}</td>
             <td class="drift-value ${driftClass}">${drift >= 0 ? '+' : ''}${drift} ms</td>
             <td>${Math.round(c.clockOffsetMs)} ms</td>
-            <td>${lastReport ? new Date(lastReport.timestamp).toLocaleTimeString() : '-'}</td>
+            <td>${lastReport ? new Date(lastReport.timestamp).toLocaleTimeString() : (c.joinedAt ? new Date(c.joinedAt).toLocaleTimeString() + ' (joined)' : '-')}</td>
           </tr>
         `;
       }).join('');
