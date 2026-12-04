@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Video Sync - Display</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #000; color: #eee; overflow: hidden; }
+    #videoContainer { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: #000; }
+    video { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .debug-overlay { position: fixed; top: 10px; left: 10px; background: rgba(0,0,0,0.85); padding: 15px; border-radius: 8px; font-family: 'Monaco', 'Menlo', monospace; font-size: 12px; line-height: 1.6; z-index: 1000; pointer-events: none; border: 1px solid #333; max-width: 350px; }
+    .debug-row { display: flex; justify-content: space-between; margin: 4px 0; }
+    .debug-label { color: #888; }
+    .debug-value { color: #eee; font-weight: 500; }
+    .debug-value.connected { color: #27ae60; }
+    .debug-value.disconnected { color: #e74c3c; }
+    .debug-value.playing { color: #27ae60; }
+    .debug-value.paused { color: #f39c12; }
+    .debug-value.loading { color: #3498db; }
+    .debug-value.drift-small { color: #27ae60; }
+    .debug-value.drift-medium { color: #f39c12; }
+    .debug-value.drift-large { color: #e74c3c; }
+    .debug-value.correcting { color: #9b59b6; animation: pulse 1s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+    .autoplay-notice { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.9); padding: 30px; border-radius: 12px; text-align: center; z-index: 2000; border: 1px solid #e94560; }
+    .autoplay-notice button { background: #e94560; border: none; color: white; padding: 12px 30px; font-size: 16px; border-radius: 4px; cursor: pointer; margin-top: 15px; }
+    .autoplay-notice button:hover { background: #ff5a7a; }
+    .correction-indicator { position: fixed; bottom: 20px; right: 20px; background: rgba(155,89,182,0.9); padding: 10px 15px; border-radius: 6px; font-size: 12px; z-index: 1000; display: none; }
+  </style>
+</head>
+<body>
+  <div id="videoContainer">
+    <video id="video" playsinline></video>
+  </div>
+  
+  <div class="debug-overlay" id="debugOverlay">
+    <div class="debug-row"><span class="debug-label">Display ID:</span> <span class="debug-value" id="diDisplayId">-</span></div>
+    <div class="debug-row"><span class="debug-label">Connection:</span> <span class="debug-value" id="diConnection">Connecting...</span></div>
+    <div class="debug-row"><span class="debug-label">Video:</span> <span class="debug-value" id="diVideo">-</span></div>
+    <div class="debug-row"><span class="debug-label">State:</span> <span class="debug-value" id="diState">-</span></div>
+    <div class="debug-row"><span class="debug-label">Local Position:</span> <span class="debug-value" id="diLocalPos">0 ms</span></div>
+    <div class="debug-row"><span class="debug-label">Expected Position:</span> <span class="debug-value" id="diExpectedPos">0 ms</span></div>
+    <div class="debug-row"><span class="debug-label">Drift:</span> <span class="debug-value" id="diDrift">0 ms</span></div>
+    <div class="debug-row"><span class="debug-label">Clock Offset:</span> <span class="debug-value" id="diClockOffset">0 ms</span></div>
+    <div class="debug-row"><span class="debug-label">Server Version:</span> <span class="debug-value" id="diVersion">0</span></div>
+    <div class="debug-row"><span class="debug-label">Playback Rate:</span> <span class="debug-value" id="diRate">1.0</span></div>
+    <div class="debug-row"><span class="debug-label">Correction:</span> <span class="debug-value" id="diCorrection">None</span></div>
+  </div>
+  
+  <div class="autoplay-notice" id="autoplayNotice" style="display: none;">
+    <h3>🔊 Click to Enable Audio</h3>
+    <p>Browsers block autoplay with sound. Click below to start playback.</p>
+    <button id="enableAudio">Enable Audio & Play</button>
+  </div>
+  
+  <div class="correction-indicator" id="correctionIndicator"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    const video = document.getElementById('video');
+    const debugOverlay = document.getElementById('debugOverlay');
+    const autoplayNotice = document.getElementById('autoplayNotice');
+    const enableAudioBtn = document.getElementById('enableAudio');
+    const correctionIndicator = document.getElementById('correctionIndicator');
+    
+    // Debug elements
+    const diDisplayId = document.getElementById('diDisplayId');
+    const diConnection = document.getElementById('diConnection');
+    const diVideo = document.getElementById('diVideo');
+    const diState = document.getElementById('diState');
+    const diLocalPos = document.getElementById('diLocalPos');
+    const diExpectedPos = document.getElementById('diExpectedPos');
+    const diDrift = document.getElementById('diDrift');
+    const diClockOffset = document.getElementById('diClockOffset');
+    const diVersion = document.getElementById('diVersion');
+    const diRate = document.getElementById('diRate');
+    const diCorrection = document.getElementById('diCorrection');
+    
+    // State
+    let displayId = 'display-' + Math.random().toString(36).slice(2, 8);
+    let clockOffsetMs = 0;
+    let serverTimeAtLastState = 0;
+    let basePositionMs = 0;
+    let baseServerTimeMs = 0;
+    let currentVideoId = null;
+    let statusInterval = null;
+    let pendingSeek = null;
+    let isCorrecting = false;
+    let correctionTimeout = null;
+    let lastReportedPosition = 0;
+    let lastReportedState = 'paused';
+    let videoDuration = 0;
+    let hasUserInteracted = false;
+    
+    // Initialize video
+    video.muted = true; // Start muted to allow autoplay
+    video.playsInline = true;
+    video.preload = 'metadata';
+    
+    function formatTime(ms) {
+      const totalSec = Math.floor(ms / 1000);
+      const min = Math.floor(totalSec / 60);
+      const sec = totalSec % 60;
+      return `${min}:${sec.toString().padStart(2, '0')}`;
+    }
+    
+    function getDriftClass(drift) {
+      const abs = Math.abs(drift);
+      if (abs > 1000) return 'drift-large';
+      if (abs > 150) return 'drift-medium';
+      return 'drift-small';
+    }
+    
+    function updateDebug() {
+      diDisplayId.textContent = displayId;
+      diLocalPos.textContent = `${Math.round(video.currentTime * 1000)} ms`;
+      diExpectedPos.textContent = `${Math.round(getExpectedPosition())} ms`;
+      
+      const drift = (video.currentTime * 1000) - getExpectedPosition();
+      diDrift.textContent = `${drift >= 0 ? '+' : ''}${Math.round(drift)} ms`;
+      diDrift.className = `debug-value ${getDriftClass(drift)}`;
+      
+      diClockOffset.textContent = `${Math.round(clockOffsetMs)} ms`;
+      diRate.textContent = video.playbackRate.toFixed(2);
+    }
+    
+    function getExpectedPosition() {
+      // Calculate expected position using server time + clock offset
+      const now = Date.now() + clockOffsetMs;
+      if (lastReportedState === 'playing') {
+        return basePositionMs + (now - baseServerTimeMs);
+      }
+      return basePositionMs;
+    }
+    
+    function applyState(state) {
+      const wasPlaying = lastReportedState === 'playing';
+      const now = Date.now();
+      
+      // Update base values from authoritative state
+      basePositionMs = state.basePositionMs;
+      baseServerTimeMs = state.baseServerTimeMs;
+      lastReportedState = state.status;
+      
+      // Handle video change
+      if (state.videoId !== currentVideoId) {
+        currentVideoId = state.videoId;
+        const videoInfo = state.videos?.find(v => v.id === state.videoId);
+        if (videoInfo) {
+          video.src = videoInfo.src;
+          diVideo.textContent = videoInfo.title;
+          video.load();
+          
+          // If server says playing, wait for video to be ready then play
+          if (state.status === 'playing') {
+            const playWhenReady = () => {
+              video.removeEventListener('canplay', playWhenReady);
+              playVideo();
+            };
+            video.addEventListener('canplay', playWhenReady, { once: true });
+          }
+        }
+      } else {
+        // Handle play/pause for same video
+        if (state.status === 'playing' && !wasPlaying) {
+          playVideo();
+        } else if (state.status === 'paused' && wasPlaying) {
+          pauseVideo();
+        }
+      }
+      
+      // Update debug
+      diState.textContent = state.status;
+      diState.className = `debug-value ${state.status}`;
+      diVersion.textContent = state.version;
+      
+      serverTimeAtLastState = state.serverTimeMs || now;
+    }
+    
+    async function playVideo() {
+      try {
+        await video.play();
+        lastReportedState = 'playing';
+      } catch (e) {
+        // Autoplay blocked - show notice
+        if (e.name === 'NotAllowedError') {
+          autoplayNotice.style.display = 'block';
+        }
+      }
+    }
+    
+    function pauseVideo() {
+      video.pause();
+      lastReportedState = 'paused';
+    }
+    
+    function seekVideo(positionMs) {
+      const targetTime = positionMs / 1000;
+      if (Math.abs(video.currentTime - targetTime) > 0.5) {
+        video.currentTime = targetTime;
+        pendingSeek = positionMs;
+        showCorrection(`Hard seek to ${formatTime(positionMs)}`);
+      }
+    }
+    
+    function nudgeRate(rate, durationMs) {
+      if (isCorrecting) return;
+      isCorrecting = true;
+      const originalRate = video.playbackRate;
+      video.playbackRate = rate;
+      diCorrection.textContent = `Rate: ${rate.toFixed(2)} (${durationMs}ms)`;
+      diCorrection.className = 'debug-value correcting';
+      showCorrection(`Rate nudge: ${rate.toFixed(2)}x for ${durationMs}ms`);
+      
+      clearTimeout(correctionTimeout);
+      correctionTimeout = setTimeout(() => {
+        video.playbackRate = originalRate;
+        isCorrecting = false;
+        diCorrection.textContent = 'None';
+        diCorrection.className = 'debug-value';
+      }, durationMs);
+    }
+    
+    function showCorrection(msg) {
+      correctionIndicator.textContent = msg;
+      correctionIndicator.style.display = 'block';
+      setTimeout(() => { correctionIndicator.style.display = 'none'; }, 3000);
+    }
+    
+    function sendStatus() {
+      const positionMs = video.currentTime * 1000;
+      const state = lastReportedState;
+      
+      // Only send if changed significantly or periodically
+      if (Math.abs(positionMs - lastReportedPosition) > 100 || state !== lastReportedState) {
+        socket.emit('status', {
+          positionMs,
+          state,
+          durationMs: videoDuration,
+          version: parseInt(diVersion.textContent) || 0,
+          timestamp: Date.now(),
+        });
+        lastReportedPosition = positionMs;
+        lastReportedState = state;
+      }
+    }
+    
+    function startStatusReporting() {
+      if (statusInterval) clearInterval(statusInterval);
+      statusInterval = setInterval(sendStatus, 500);
+    }
+    
+    // Video events
+    video.addEventListener('loadedmetadata', () => {
+      videoDuration = video.duration * 1000;
+      if (pendingSeek !== null) {
+        video.currentTime = pendingSeek / 1000;
+        pendingSeek = null;
+      }
+    });
+    
+    video.addEventListener('play', () => {
+      lastReportedState = 'playing';
+      startStatusReporting();
+    });
+    
+    video.addEventListener('pause', () => {
+      lastReportedState = 'paused';
+    });
+    
+    video.addEventListener('waiting', () => {
+      lastReportedState = 'loading';
+    });
+    
+    video.addEventListener('canplay', () => {
+      if (lastReportedState === 'loading') {
+        lastReportedState = video.paused ? 'paused' : 'playing';
+      }
+    });
+    
+    video.addEventListener('timeupdate', () => {
+      updateDebug();
+    });
+    
+    video.addEventListener('ended', () => {
+      lastReportedState = 'paused';
+      video.currentTime = 0;
+    });
+    
+    // Socket events
+    socket.on('connect', () => {
+      diConnection.textContent = 'Connected';
+      diConnection.className = 'debug-value connected';
+      socket.emit('join', { role: 'display', displayId });
+    });
+    
+    socket.on('disconnect', () => {
+      diConnection.textContent = 'Disconnected';
+      diConnection.className = 'debug-value disconnected';
+      clearInterval(statusInterval);
+    });
+    
+    socket.on('state', (state) => {
+      applyState(state);
+    });
+    
+    socket.on('correct', (correction) => {
+      if (correction.type === 'seek') {
+        seekVideo(correction.positionMs);
+      } else if (correction.type === 'rate') {
+        nudgeRate(correction.rate, correction.durationMs);
+      }
+    });
+    
+    socket.on('pong', ({ clientSendTime, serverReceiveTime, serverSendTime }) => {
+      const clientReceiveTime = Date.now();
+      const roundTrip = clientReceiveTime - clientSendTime;
+      const serverProcessing = serverSendTime - serverReceiveTime;
+      const networkDelay = (roundTrip - serverProcessing) / 2;
+      const offset = serverReceiveTime + networkDelay - clientSendTime;
+      
+      // Exponential moving average
+      clockOffsetMs = clockOffsetMs * 0.8 + offset * 0.2;
+    });
+    
+    // Autoplay handling
+    enableAudioBtn.addEventListener('click', async () => {
+      hasUserInteracted = true;
+      video.muted = false;
+      autoplayNotice.style.display = 'none';
+      try {
+        await video.play();
+      } catch (e) {
+        console.error('Play failed:', e);
+      }
+    });
+    
+    // Click anywhere to enable audio (fallback)
+    document.addEventListener('click', () => {
+      if (!hasUserInteracted && video.muted) {
+        hasUserInteracted = true;
+        video.muted = false;
+        autoplayNotice.style.display = 'none';
+        if (lastReportedState === 'playing') {
+          video.play().catch(() => {});
+        }
+      }
+    }, { once: true });
+    
+    // Initial
+    diDisplayId.textContent = displayId;
+  </script>
+</body>
+</html>
