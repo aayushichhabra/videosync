@@ -34,8 +34,6 @@
     .clients-table th { color: #888; font-weight: 600; text-transform: uppercase; font-size: 11px; }
     .clients-table tr:hover { background: rgba(255,255,255,0.05); }
     .status-badge { display: inline-block; padding: 4px 8px; border-radius: 12px; font-size: 11px; font-weight: 600; }
-    .status-badge.connected { background: #27ae60; }
-    .status-badge.disconnected { background: #c0392b; }
     .status-badge.playing { background: #27ae60; }
     .status-badge.paused { background: #f39c12; }
     .status-badge.loading { background: #3498db; }
@@ -57,12 +55,12 @@
 <body>
   <div class="container">
     <h1>🎮 Video Sync Controller</h1>
-    
+
     <div class="card">
       <h2>Video Selection</h2>
       <div class="video-selector" id="videoSelector"></div>
     </div>
-    
+
     <div class="card">
       <h2>Playback Controls</h2>
       <div class="controls">
@@ -79,45 +77,24 @@
         </div>
       </div>
       <div class="status">
-        <div class="status-item">
-          <div class="status-label">Status</div>
-          <div class="status-value" id="playbackStatus">Disconnected</div>
-        </div>
-        <div class="status-item">
-          <div class="status-label">Position</div>
-          <div class="status-value" id="positionDisplay">0 ms</div>
-        </div>
-        <div class="status-item">
-          <div class="status-label">Video</div>
-          <div class="status-value" id="videoDisplay">-</div>
-        </div>
-        <div class="status-item">
-          <div class="status-label">Version</div>
-          <div class="status-value" id="versionDisplay">0</div>
-        </div>
+        <div class="status-item"><div class="status-label">Status</div><div class="status-value" id="playbackStatus">Disconnected</div></div>
+        <div class="status-item"><div class="status-label">Position</div><div class="status-value" id="positionDisplay">0 ms</div></div>
+        <div class="status-item"><div class="status-label">Video</div><div class="status-value" id="videoDisplay">-</div></div>
+        <div class="status-item"><div class="status-label">Version</div><div class="status-value" id="versionDisplay">0</div></div>
       </div>
     </div>
-    
+
     <div class="card">
       <h2>Connected Displays</h2>
       <table class="clients-table" id="clientsTable">
         <thead>
-          <tr>
-            <th>Display ID</th>
-            <th>Connection</th>
-            <th>State</th>
-            <th>Position</th>
-            <th>Expected</th>
-            <th>Drift</th>
-            <th>Clock Offset</th>
-            <th>Last Update</th>
-          </tr>
+          <tr><th>Display ID</th><th>Connection</th><th>State</th><th>Position</th><th>Expected</th><th>Drift</th><th>Clock Offset</th><th>Last Update</th></tr>
         </thead>
         <tbody></tbody>
       </table>
       <div style="margin-top: 10px; color: #888; font-size: 12px;" id="noClients">No displays connected</div>
     </div>
-    
+
     <div class="card">
       <h2>Event Log</h2>
       <div class="logs" id="logs"></div>
@@ -129,7 +106,7 @@
     const socket = io();
     let currentState = null;
     let seekBarDragging = false;
-    
+
     const videoSelector = document.getElementById('videoSelector');
     const btnPlay = document.getElementById('btnPlay');
     const btnPause = document.getElementById('btnPause');
@@ -145,14 +122,14 @@
     const clientsTableBody = document.querySelector('#clientsTable tbody');
     const noClients = document.getElementById('noClients');
     const logs = document.getElementById('logs');
-    
+
     function formatTime(ms) {
       const totalSec = Math.floor(ms / 1000);
       const min = Math.floor(totalSec / 60);
       const sec = totalSec % 60;
       return `${min}:${sec.toString().padStart(2, '0')}`;
     }
-    
+
     function log(message, type = 'info') {
       const entry = document.createElement('div');
       entry.className = `log-entry ${type}`;
@@ -160,14 +137,14 @@
       logs.insertBefore(entry, logs.firstChild);
       while (logs.children.length > 50) logs.removeChild(logs.lastChild);
     }
-    
+
     function getDriftClass(drift) {
       const abs = Math.abs(drift);
       if (abs > 1000) return 'large';
       if (abs > 150) return 'medium';
       return 'small';
     }
-    
+
     function renderClients(clients) {
       if (clients.length === 0) {
         clientsTableBody.innerHTML = '';
@@ -180,7 +157,6 @@
         const lastReport = c.lastReport;
         const drift = lastReport?.driftMs ?? 0;
         const driftClass = getDriftClass(drift);
-        // Connected if socket connected AND last report < 5s ago (or no report yet but just joined)
         const reportAge = lastReport ? now - lastReport.timestamp : null;
         const stale = reportAge !== null && reportAge > 5000;
         const connected = c.connected && !stale;
@@ -198,46 +174,38 @@
         `;
       }).join('');
     }
-    
+
     function updateUI(state) {
       currentState = state;
-      
-      // Video selector
+
       videoSelector.innerHTML = state.videos.map(v => `
         <button class="video-btn ${v.id === state.videoId ? 'active' : ''}" data-video="${v.id}">${v.title}</button>
       `).join('');
-      
-      // Controls
+
       const isPlaying = state.status === 'playing';
       btnPlay.disabled = isPlaying;
       btnPause.disabled = !isPlaying;
       btnRestart.disabled = false;
       btnSeek.disabled = false;
       seekBar.disabled = false;
-      
-      // Seek bar
+
       const expectedPos = state.expectedPositionMs;
       const video = state.videos.find(v => v.id === state.videoId);
-      const maxDuration = state.videoDurationMs || 600000; // Use reported duration or 10 min default
+      const maxDuration = state.videoDurationMs || 600000;
       seekBar.max = maxDuration;
-      if (!seekBarDragging) {
-        seekBar.value = expectedPos;
-      }
+      if (!seekBarDragging) seekBar.value = expectedPos;
       currentTimeEl.textContent = formatTime(expectedPos);
       durationEl.textContent = formatTime(maxDuration);
-      
-      // Status
+
       playbackStatus.textContent = state.status.charAt(0).toUpperCase() + state.status.slice(1);
       playbackStatus.style.color = isPlaying ? '#27ae60' : (state.status === 'paused' ? '#f39c12' : '#3498db');
       positionDisplay.textContent = `${expectedPos} ms`;
       videoDisplay.textContent = video?.title || state.videoId;
       versionDisplay.textContent = state.version;
-      
-      // Clients
+
       renderClients(state.clients);
     }
-    
-    // Event listeners
+
     videoSelector.addEventListener('click', (e) => {
       const btn = e.target.closest('.video-btn');
       if (btn) {
@@ -245,49 +213,21 @@
         log(`Selected video: ${btn.dataset.video}`, 'info');
       }
     });
-    
-    btnPlay.addEventListener('click', () => {
-      socket.emit('command', { action: 'play' });
-      log('Command: Play', 'success');
-    });
-    
-    btnPause.addEventListener('click', () => {
-      socket.emit('command', { action: 'pause' });
-      log('Command: Pause', 'warn');
-    });
-    
-    btnRestart.addEventListener('click', () => {
-      socket.emit('command', { action: 'restart' });
-      log('Command: Restart', 'info');
-    });
-    
-    btnSeek.addEventListener('click', () => {
-      const pos = parseFloat(seekBar.value);
-      socket.emit('command', { action: 'seek', payload: { positionMs: pos } });
-      log(`Command: Seek to ${pos} ms`, 'info');
-    });
-    
+
+    btnPlay.addEventListener('click', () => { socket.emit('command', { action: 'play' }); log('Command: Play', 'success'); });
+    btnPause.addEventListener('click', () => { socket.emit('command', { action: 'pause' }); log('Command: Pause', 'warn'); });
+    btnRestart.addEventListener('click', () => { socket.emit('command', { action: 'restart' }); log('Command: Restart', 'info'); });
+    btnSeek.addEventListener('click', () => { socket.emit('command', { action: 'seek', payload: { positionMs: parseFloat(seekBar.value) } }); log(`Command: Seek to ${seekBar.value} ms`, 'info'); });
+
     seekBar.addEventListener('mousedown', () => { seekBarDragging = true; });
     seekBar.addEventListener('mouseup', () => { seekBarDragging = false; });
     seekBar.addEventListener('touchstart', () => { seekBarDragging = true; }, { passive: true });
     seekBar.addEventListener('touchend', () => { seekBarDragging = false; });
-    
-    // Socket events
-    socket.on('connect', () => {
-      log('Connected to server', 'success');
-      socket.emit('join', { role: 'controller' });
-    });
-    
-    socket.on('disconnect', () => {
-      log('Disconnected from server', 'error');
-      playbackStatus.textContent = 'Disconnected';
-    });
-    
-    socket.on('state', (state) => {
-      updateUI(state);
-    });
-    
-    // Initial log
+
+    socket.on('connect', () => { log('Connected to server', 'success'); socket.emit('join', { role: 'controller' }); });
+    socket.on('disconnect', () => { log('Disconnected from server', 'error'); playbackStatus.textContent = 'Disconnected'; });
+    socket.on('state', updateUI);
+
     log('Controller ready. Waiting for displays...', 'info');
   </script>
 </body>
